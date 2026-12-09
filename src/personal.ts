@@ -9,7 +9,7 @@ export interface StyleLintResult {
 }
 
 export const REPORT_STYLE_SUMMARY = {
-  voice: "Short, direct, warm, conversational teacher tone (Ms Eileen's style). Write like a real teacher talking to a parent, never like an AI essay.",
+  voice: "Short, direct, warm, conversational teacher tone. Write like a real teacher talking to a parent, never like an AI essay.",
   length: "2-3 concise sentences per technical criterion; 3-4 short sentences for Character.",
   template_rule:
     "Use the portal's starting template as the curriculum anchor, and FEEL FREE TO SOFTEN OR REWRITE it whenever it sounds rigid, stiff, grammatically awkward, or AI-like. Expand with 1 simple, natural sentence describing what the student actually built/practiced in plain everyday words.",
@@ -128,7 +128,7 @@ function countSentences(plain: string): number {
 }
 
 /**
- * Checks drafted report/journal text against Ms Eileen's writing style rules.
+ * Checks drafted report/journal text against natural teacher writing style rules.
  * Non-destructive: returns clear warnings so the agent/teacher can polish before submitting.
  */
 export function lintTeacherText(text: string, kind: "report" | "journal", label?: string): StyleLintResult {
@@ -204,7 +204,7 @@ export async function appendReportToLocalDb(
             status: entry.status,
             created_at: nowIso,
             updated_at: nowIso,
-            teacher: entry.teacherName ?? "Ms Eileen",
+            teacher: entry.teacherName ?? (env.TMS_TEACHER_NAME?.trim() || "Teacher"),
             criterias: entry.criterias.map((c) => ({
               id: c.id,
               criteria_id: c.id,

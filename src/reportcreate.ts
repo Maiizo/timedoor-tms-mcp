@@ -296,7 +296,7 @@ export async function prepareReport(session: TmsSession, r: ReportInput) {
     criteria_count: criteria.length,
     style_guide: REPORT_STYLE_SUMMARY,
     next_step:
-      "Ask the teacher for a score (0 to 100) for EVERY criterion listed, then draft 2-3 natural sentences per criterion in Ms Eileen's voice (you may soften/rewrite stiff CMS templates; use Hamburger Method referencing previous_reports for Character).",
+      "Ask the teacher for a score (0 to 100) for EVERY criterion listed, then draft 2-3 natural sentences per criterion in a warm, authentic teacher voice (you may soften/rewrite stiff CMS templates; use Hamburger Method referencing previous_reports for Character).",
     quiz_scores_below_threshold: scores.low,
     threshold: LOW_SCORE_THRESHOLD,
     unscored_lessons: scores.unscored,
@@ -376,6 +376,7 @@ export async function createReport(session: TmsSession, r: ReportInput, confirm:
         reportId: found.id,
         reportName: found.name || reportName,
         status: found.status ?? "waiting_approval",
+        teacherName: session.currentTeacherName,
         criterias: r.criteria.map((c) => ({
           id: c.id,
           name: criteria.find((k) => k.id === c.id)?.name ?? `Criteria ${c.id}`,
@@ -466,7 +467,7 @@ async function prepareLessonReport(session: TmsSession, r: ReportInput, overview
     criteria_needed: criteria.map((c) => ({ id: c.id, name: c.name, starting_template: info.lang ? templateFor(c, info.lang) ?? null : null, available_languages: c.templates.map((t) => t.lang) })),
     criteria_count: criteria.length,
     style_guide: REPORT_STYLE_SUMMARY,
-    next_step: "Ask the teacher for a score (0 to 100) for EVERY criterion listed, then draft 2-3 natural sentences per criterion in Ms Eileen's voice (you may soften/rewrite stiff CMS templates; use Hamburger Method referencing previous_reports for Character).",
+    next_step: "Ask the teacher for a score (0 to 100) for EVERY criterion listed, then draft 2-3 natural sentences per criterion in a warm, authentic teacher voice (you may soften/rewrite stiff CMS templates; use Hamburger Method referencing previous_reports for Character).",
     quiz_scores_below_threshold: scored.filter((l) => l.score! < LOW_SCORE_THRESHOLD).map((l) => ({ lesson: l.title, score: l.score })),
     threshold: LOW_SCORE_THRESHOLD,
     unscored_lessons: sections.eligible.filter((l) => !(typeof l.score === "number" && l.score > 0)).map((l) => l.title),
@@ -519,6 +520,7 @@ async function createLessonReport(session: TmsSession, r: ReportInput, overview:
         reportId,
         reportName: name,
         status: "waiting_approval",
+        teacherName: session.currentTeacherName,
         criterias: r.criteria.map((c) => ({
           id: c.id,
           name: criteria.find((k) => k.id === c.id)?.name ?? `Criteria ${c.id}`,

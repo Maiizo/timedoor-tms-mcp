@@ -123,7 +123,7 @@ export function parseWriteJournalInput(a: Record<string, unknown>): WriteJournal
 }
 
 /**
- * Direct API journal writer supporting BOTH teacher_note and Ms Eileen's custom parent-facing note (<p>...</p>),
+ * Direct API journal writer supporting BOTH teacher_note and a custom parent-facing note (<p>...</p>),
  * without forcing the portal's generic AI Summary or launching Playwright.
  * Safety: preview unless confirm=true, refuses sent journals, NEVER sends to parents.
  */

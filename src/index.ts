@@ -1174,7 +1174,7 @@ server.registerTool(
   "tms_get_writing_guide",
   {
     description:
-      "Read only (no portal login needed). Returns Ms Eileen's personalized writing style guides (WRITING_STYLE_GUIDE.md, DAILY_JOURNAL_GUIDE.md, CHARACTER_BANK.md from TMS_GUIDES_DIR, or built-in summary) covering authentic teacher tone, permission to soften/rewrite stiff CMS templates, banned AI clichés, Hamburger Method, and EN/ID examples. Call this before drafting 8-lesson reports or Daily Journals.",
+      "Read only (no portal login needed). Returns the teacher's personalized writing style guides (WRITING_STYLE_GUIDE.md, DAILY_JOURNAL_GUIDE.md, CHARACTER_BANK.md from TMS_GUIDES_DIR, or built-in summary) covering authentic teacher tone, permission to soften/rewrite stiff CMS templates, banned AI clichés, Hamburger Method, and EN/ID examples. Call this before drafting 8-lesson reports or Daily Journals.",
     inputSchema: {
       kind: z.enum(["report", "journal", "character", "all"]).optional().describe("Which guide to return (default: all)"),
     },
@@ -1193,7 +1193,7 @@ server.registerTool(
   "tms_write_journal",
   {
     description:
-      'Write a personalized Daily Journal directly through the portal API (no browser needed), setting BOTH internal teacher_note AND Ms Eileen\'s custom parent-facing note (<p>...</p>) without relying on the portal\'s generic AI Summary. Validates photos, lints against AI clichés, saves as "draft" or "created", and NEVER sends to parents. Refuses to edit already-sent journals. Preview only unless confirm=true.',
+      'Write a personalized Daily Journal directly through the portal API (no browser needed), setting BOTH internal teacher_note AND a custom parent-facing note (<p>...</p>) without relying on the portal\'s generic AI Summary. Validates photos, lints against AI clichés, saves as "draft" or "created", and NEVER sends to parents. Refuses to edit already-sent journals. Preview only unless confirm=true.',
     inputSchema: {
       ...meetingArgs,
       teacher_note: z.string().min(1).max(200).describe("Short internal teacher note (1-2 casual sentences, max 200 chars)"),
@@ -1280,7 +1280,7 @@ server.registerResource(
   "writing-style-guide",
   "tms://guides/writing-style",
   {
-    title: "Ms Eileen's 8-Lesson Report Writing Style Guide",
+    title: "8-Lesson Report Writing Style Guide",
     description: "Authentic teacher voice, permission to rewrite stiff CMS templates, banned AI clichés, and EN/ID examples.",
     mimeType: "text/markdown",
   },
@@ -1294,7 +1294,7 @@ server.registerResource(
   "daily-journal-guide",
   "tms://guides/daily-journal",
   {
-    title: "Ms Eileen's Daily Journal Writing Guide",
+    title: "Daily Journal Writing Guide",
     description: "2-3 sentence EN/ID Daily Journal structure, teacher_note + parent note samples, and safety rules.",
     mimeType: "text/markdown",
   },
@@ -1308,7 +1308,7 @@ server.registerResource(
   "character-bank",
   "tms://guides/character-bank",
   {
-    title: "Ms Eileen's Character Evaluation Bank (EN & ID)",
+    title: "Character Evaluation Bank (EN & ID)",
     description: "Ready-to-adapt Character paragraphs by score range and classroom trait.",
     mimeType: "text/markdown",
   },

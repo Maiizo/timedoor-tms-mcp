@@ -50,7 +50,7 @@ function buildJpegWithExif(dateStr: string, littleEndian = true): Uint8Array {
 }
 
 describe("lintTeacherText", () => {
-  it("passes Ms Eileen's natural authentic report phrasing", () => {
+  it("passes natural authentic report phrasing", () => {
     const res = lintTeacherText(
       "Amy learned how to operate a computer, including how to use its mouse and keyboard through a series of exercises. She also developed fine motor skills through activities like clicking, dragging, and typing.",
       "report",
@@ -90,7 +90,7 @@ describe("readPersonalGuide & appendReportToLocalDb", () => {
   it("loads markdown guides from TMS_GUIDES_DIR and syncs local DB idempotently", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tms-personal-"));
     try {
-      await fs.writeFile(path.join(dir, "WRITING_STYLE_GUIDE.md"), "# Custom Eileen Guide\nKeep it warm.", "utf8");
+      await fs.writeFile(path.join(dir, "WRITING_STYLE_GUIDE.md"), "# Custom Teacher Guide\nKeep it warm.", "utf8");
       await fs.writeFile(
         path.join(dir, "students_cms_dump.json"),
         JSON.stringify([
@@ -106,7 +106,7 @@ describe("readPersonalGuide & appendReportToLocalDb", () => {
 
       const g = await readPersonalGuide("report", { TMS_GUIDES_DIR: dir });
       expect(g.source).toBe("file");
-      expect(g.content).toContain("Custom Eileen Guide");
+      expect(g.content).toContain("Custom Teacher Guide");
 
       const entry = {
         studentId: 66026,

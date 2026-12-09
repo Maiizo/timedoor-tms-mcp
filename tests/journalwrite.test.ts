@@ -8,7 +8,7 @@ import { TmsSession, type FetchLike, type SessionConfig } from "../src/session.j
 async function makeSession(handler: (req: { method: string; url: string; body?: unknown }) => { status: number; body: unknown } | undefined) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tms-jw-"));
   const cfg: SessionConfig = {
-    username: "eileen",
+    username: "teacher.user",
     password: "secret",
     baseUrl: "https://x.test",
     headless: true,

@@ -484,6 +484,11 @@ export class TmsSession {
     await this.closeBrowser();
   }
 
+  /** Display name of the currently logged-in teacher, if returned by the portal login. */
+  get currentTeacherName(): string | undefined {
+    return this.stored?.name;
+  }
+
   /** Redact secrets from any text before it leaves the server. */
   safeText(text: string): string {
     return this.scrub(text);
