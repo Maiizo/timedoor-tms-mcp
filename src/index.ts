@@ -31,22 +31,32 @@ import { fetchClassDetail, finishClass, isRenting, setClassPresence } from "./cl
 import { findStudentsByName } from "./students.js";
 import { fetchBookLessons, getLessonAccess, setLessonAccess } from "./lessonaccess.js";
 import { portalGet } from "./portalget.js";
+import { JOURNAL_STYLE_SUMMARY, readPersonalGuide, REPORT_STYLE_SUMMARY } from "./personal.js";
+import { bypassOldJournals, parseBypassInput, parseWriteJournalInput, writeJournal } from "./journalwrite.js";
+import { buildReportDashboard } from "./dashboard.js";
 import { writeFile } from "node:fs/promises";
 import { clampInt, redact, ValidationError } from "./validate.js";
 
 // Load .env that sits next to the project folder, regardless of where the client launched us from.
-try {
-  process.loadEnvFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".env"));
-} catch {
-  /* no .env file: fall back to real environment variables */
+const ENV_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".env");
+function loadDotEnv(): void {
+  try {
+    process.loadEnvFile(ENV_PATH);
+  } catch {
+    /* no .env file: fall back to real environment variables */
+  }
 }
+loadDotEnv();
 
 // stdout belongs to the MCP protocol, so all logging goes to stderr.
 const log = (...a: unknown[]) => console.error("[timedoor-tms]", ...a);
 
 let session: TmsSession | undefined;
 function getSession(): TmsSession {
-  if (!session) session = new TmsSession(loadConfig());
+  if (!session) {
+    if (!process.env.TMS_USERNAME?.trim() || !process.env.TMS_PASSWORD) loadDotEnv();
+    session = new TmsSession(loadConfig());
+  }
   return session;
 }
 
@@ -942,6 +952,154 @@ server.registerTool(
     },
   },
   async (a) => guarded((s) => portalGet(s, a.path, a.query)),
+);
+
+server.registerTool(
+  "tms_get_writing_guide",
+  {
+    description:
+      "Read only (no portal login needed). Returns Ms Eileen's personalized writing style guides (WRITING_STYLE_GUIDE.md, DAILY_JOURNAL_GUIDE.md, CHARACTER_BANK.md from TMS_GUIDES_DIR, or built-in summary) covering authentic teacher tone, permission to soften/rewrite stiff CMS templates, banned AI clichés, Hamburger Method, and EN/ID examples. Call this before drafting 8-lesson reports or Daily Journals.",
+    inputSchema: {
+      kind: z.enum(["report", "journal", "character", "all"]).optional().describe("Which guide to return (default: all)"),
+    },
+  },
+  async (a) => {
+    const res = await readPersonalGuide(a.kind ?? "all");
+    return ok({
+      ...res,
+      report_rules: REPORT_STYLE_SUMMARY,
+      journal_rules: JOURNAL_STYLE_SUMMARY,
+    });
+  },
+);
+
+server.registerTool(
+  "tms_write_journal",
+  {
+    description:
+      'Write a personalized Daily Journal directly through the portal API (no browser needed), setting BOTH internal teacher_note AND Ms Eileen\'s custom parent-facing note (<p>...</p>) without relying on the portal\'s generic AI Summary. Validates photos, lints against AI clichés, saves as "draft" or "created", and NEVER sends to parents. Refuses to edit already-sent journals. Preview only unless confirm=true.',
+    inputSchema: {
+      ...meetingArgs,
+      teacher_note: z.string().min(1).max(200).describe("Short internal teacher note (1-2 casual sentences, max 200 chars)"),
+      note: z.string().min(1).max(4000).describe("Parent-facing Daily Journal text (2-3 warm sentences in EN or ID; plain text is auto-wrapped in <p>...</p>)"),
+      status: z.enum(["draft", "created"]).optional().describe('Target status: "draft" or "created" (default "created"; never "sent")'),
+      project: z.string().max(200).optional().describe("Optional project name"),
+      active_project: z.boolean().optional().describe("Whether project is active"),
+      photos: z.array(z.string()).max(2).optional().describe("Up to 2 local photo paths (JPG/PNG/HEIC/PDF) to attach"),
+      keep_existing_photos: z.boolean().optional().describe("Keep photos already uploaded on this meeting (default true)"),
+      overwrite_existing: z.boolean().optional().describe("Allow updating an existing non-draft (created) journal; sent journals are always refused"),
+      default_activity_score: z.number().min(0).max(100).optional().describe("Optional default score for unscored activities"),
+      confirm: z.boolean().optional().describe("Must be true to actually save to the portal"),
+    },
+  },
+  async (a) =>
+    guarded(async (s) => {
+      const input = parseWriteJournalInput(a as Record<string, unknown>);
+      return writeJournal(s, input, a.confirm === true);
+    }),
+);
+
+server.registerTool(
+  "tms_bypass_old_journals",
+  {
+    description:
+      'Bypass missing pre-November Daily Journals that block 8-lesson report creation. Saves placeholder teacher_note="a", note="<p>a</p>", a 1x1 PNG image, and status="created" via API. HARD SAFETY: Strictly refuses any meeting on or after cutoff_date (default 2026-11-01 / TMS_BYPASS_CUTOFF_DATE) and NEVER sends to parents. Provide meeting_id for one meeting, or exam_lesson (8, 16, 24...) to find all blocking pre-cutoff meetings in that report range. Preview only unless confirm=true.',
+    inputSchema: {
+      student_id: z.number().int().positive(),
+      learning_session_id: z.number().int().positive(),
+      book_id: z.number().int().positive(),
+      meeting_id: z.number().int().positive().optional().describe("Single meeting id to bypass"),
+      exam_lesson: z.number().int().positive().optional().describe("Or exam lesson number (8, 16, 24, 32) to bypass all blocking pre-cutoff meetings in that range"),
+      score_profile: z
+        .enum(["high", "medium", "low"])
+        .optional()
+        .describe('Realistic lesson score distribution for unscored activities (never all 85): "high" (90-98 student: mostly 100, only 1-2 lessons at 90/95), "medium" (80-89: mostly 100, 2-3 at 85/90/95), "low" (<80: more below 100). Default "high".'),
+      cutoff_date: z.string().optional().describe("Hard cutoff YYYY-MM-DD (default TMS_BYPASS_CUTOFF_DATE or 2026-11-01); meetings on/after this date are strictly refused"),
+      confirm: z.boolean().optional().describe("Must be true to actually write placeholder journals"),
+    },
+  },
+  async (a) =>
+    guarded(async (s) => {
+      const input = parseBypassInput(a as Record<string, unknown>);
+      const out = await bypassOldJournals(s, input, a.confirm === true);
+      if (a.confirm === true && out.bypassed > 0) {
+        await logAction({
+          action: "bypass_old_journals",
+          via: "manual",
+          ok: true,
+          studentId: input.studentId,
+          bookId: input.bookId,
+          cutoffDate: input.cutoffDate,
+          bypassed: out.bypassed,
+        });
+      }
+      return out;
+    }),
+);
+
+server.registerTool(
+  "tms_report_dashboard",
+  {
+    description:
+      "Read only. Live 8-lesson report dashboard across your ongoing student books: shows every completed 8-lesson block still missing a report, how many blocking journals are pre-cutoff (bypassable via tms_bypass_old_journals) vs post-cutoff (need real journals), students almost at 8 lessons (7/8), and direct CMS URLs.",
+    inputSchema: {
+      student_id: z.number().int().positive().optional().describe("Check only one student"),
+      search: z.string().max(100).optional().describe("Filter students by name"),
+      include_completed_books: z.boolean().optional().describe("Also scan completed books (default false, ongoing only)"),
+      cutoff_date: z.string().optional().describe("Cutoff YYYY-MM-DD for pre-November bypass check (default 2026-11-01)"),
+    },
+  },
+  async (a) =>
+    guarded((s) =>
+      buildReportDashboard(s, {
+        studentId: a.student_id,
+        search: a.search,
+        includeCompletedBooks: a.include_completed_books === true,
+        cutoffDate: a.cutoff_date,
+      }),
+    ),
+);
+
+server.registerResource(
+  "writing-style-guide",
+  "tms://guides/writing-style",
+  {
+    title: "Ms Eileen's 8-Lesson Report Writing Style Guide",
+    description: "Authentic teacher voice, permission to rewrite stiff CMS templates, banned AI clichés, and EN/ID examples.",
+    mimeType: "text/markdown",
+  },
+  async (uri) => {
+    const g = await readPersonalGuide("report");
+    return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: g.content }] };
+  },
+);
+
+server.registerResource(
+  "daily-journal-guide",
+  "tms://guides/daily-journal",
+  {
+    title: "Ms Eileen's Daily Journal Writing Guide",
+    description: "2-3 sentence EN/ID Daily Journal structure, teacher_note + parent note samples, and safety rules.",
+    mimeType: "text/markdown",
+  },
+  async (uri) => {
+    const g = await readPersonalGuide("journal");
+    return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: g.content }] };
+  },
+);
+
+server.registerResource(
+  "character-bank",
+  "tms://guides/character-bank",
+  {
+    title: "Ms Eileen's Character Evaluation Bank (EN & ID)",
+    description: "Ready-to-adapt Character paragraphs by score range and classroom trait.",
+    mimeType: "text/markdown",
+  },
+  async (uri) => {
+    const g = await readPersonalGuide("character");
+    return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: g.content }] };
+  },
 );
 
 const transport = new StdioServerTransport();

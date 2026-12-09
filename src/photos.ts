@@ -9,10 +9,31 @@ const run = promisify(execFile);
 
 export type HeicConverter = (src: string, dest: string) => Promise<void>;
 
-/** macOS ships `sips`, which converts HEIC to JPEG (also downsizes very large photos). */
+/**
+ * Converts HEIC to JPEG (downsizing very large photos).
+ * Uses `sips` on macOS, or ImageMagick (`magick`) / `ffmpeg` on Windows & Linux.
+ */
 export const convertHeicToJpeg: HeicConverter = async (src, dest) => {
-  if (process.platform !== "darwin") throw new Error("HEIC conversion needs macOS (sips)");
-  await run("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", "2400", src, "--out", dest]);
+  if (process.platform === "darwin") {
+    await run("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", "2400", src, "--out", dest]);
+    return;
+  }
+  const tools: Array<[string, string[]]> = [
+    ["magick", [src, "-auto-orient", "-resize", "2400x2400>", "-quality", "85", dest]],
+    ["ffmpeg", ["-y", "-i", src, "-vf", "scale='min(2400,iw)':'min(2400,ih)':force_original_aspect_ratio=decrease", "-q:v", "3", dest]],
+  ];
+  let lastErr: unknown;
+  for (const [cmd, args] of tools) {
+    try {
+      await run(cmd, args, { timeout: 30_000 });
+      return;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw new Error(
+    `HEIC conversion on ${process.platform} requires ImageMagick (magick) or ffmpeg in PATH (or export the photo as JPG). Last error: ${String((lastErr as Error)?.message ?? lastErr).slice(0, 120)}`,
+  );
 };
 
 // Limits shown on the journal form: "up to 2 photos ... Maximum size 15 MB".

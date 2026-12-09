@@ -200,3 +200,18 @@ Nothing personal ships with this repository. Each teacher uses their own `.env` 
 - `TMS_SHEET_HIGHLIGHT_COLOR` is the colour finished lessons get, as hex (example: `#00ffff`). There is no default, so pick your own.
 
 See `.env.example` for the full list.
+
+## Personalized Enhancements (Windows + Custom Style & Bypass)
+
+Added on top of the upstream fork:
+
+| Tool / Resource | What it does |
+| --- | --- |
+| `tms_get_writing_guide` | Read only (no login needed). Loads `WRITING_STYLE_GUIDE.md`, `DAILY_JOURNAL_GUIDE.md`, and `CHARACTER_BANK.md` from `TMS_GUIDES_DIR` (or built-in summary). Also exposed as MCP resources `tms://guides/writing-style`, `tms://guides/daily-journal`, and `tms://guides/character-bank`. |
+| `tms_write_journal` | Direct API Daily Journal writer (no browser needed) supporting BOTH internal `teacher_note` AND custom parent-facing `note` (`<p>...</p>`), optional local photo uploads, AI-cliché linting, and `draft`/`created` status. Refuses already-sent journals and NEVER sends to parents. Preview unless `confirm=true`. |
+| `tms_bypass_old_journals` | Bypasses missing pre-November Daily Journals blocking 8-lesson reports (`teacher_note: "a"`, `note: "<p>a</p>"`, 1×1 PNG placeholder, `status: "created"`). Hard safety cutoff (`TMS_BYPASS_CUTOFF_DATE`, default `2026-11-01`): refuses any meeting on/after cutoff and NEVER sends to parents. Preview unless `confirm=true`. |
+| `tms_report_dashboard` | Read only. Live dashboard across ongoing student books showing completed 8-lesson blocks missing reports, pre-cutoff bypassable vs post-cutoff blocking journal counts, 7/8 almost-ready students, and direct CMS URLs. |
+
+Additional upgrades:
+- **`tms_prepare_report` & `tms_create_report`**: Includes previous reports (for Character Hamburger progress tracking), concise teacher style rules (explicit permission to rewrite stiff CMS templates), an AI-cliché linter (`style_warnings`), direct CMS URLs, and optional automatic local DB sync (`students_cms_dump.json` & `STUDENTS_DB.md` inside `TMS_GUIDES_DIR`, kept outside git).
+- **Windows compatibility**: Pure-JS JPEG EXIF `DateTimeOriginal` timestamp parser in `src/inbox.ts`, cross-platform HEIC conversion fallback (`magick` / `ffmpeg`) in `src/photos.ts`, optional `TMS_BRANCH_ID` (`x-branch-id` header) in `src/session.ts`, and full Windows test suite pass.

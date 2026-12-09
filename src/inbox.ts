@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdir, stat } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { jakartaNow } from "./attendance.js";
@@ -17,6 +17,85 @@ export function parseMdlsDate(out: string): Date | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
+/**
+ * Pure-JS JPEG EXIF DateTimeOriginal / DateTime parser (works on Windows/Linux without external binaries).
+ * Reads EXIF timestamps like "2026:11:29 14:30:15" as Asia/Jakarta (+07:00) local camera time.
+ */
+export function parseJpegExifDate(buf: Uint8Array): Date | undefined {
+  if (buf.length < 16 || buf[0] !== 0xff || buf[1] !== 0xd8) return undefined;
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let pos = 2;
+  while (pos + 4 <= buf.length) {
+    if (buf[pos] !== 0xff) break;
+    const marker = buf[pos + 1];
+    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8)) {
+      pos += 2;
+      continue;
+    }
+    const segLen = dv.getUint16(pos + 2, false);
+    if (segLen < 2 || pos + 2 + segLen > buf.length) break;
+    if (marker === 0xe1 && segLen >= 16) {
+      const start = pos + 4;
+      // "Exif\0\0"
+      if (
+        buf[start] === 0x45 &&
+        buf[start + 1] === 0x78 &&
+        buf[start + 2] === 0x69 &&
+        buf[start + 3] === 0x66 &&
+        buf[start + 4] === 0x00 &&
+        buf[start + 5] === 0x00
+      ) {
+        const tiff = start + 6;
+        const end = pos + 2 + segLen;
+        if (tiff + 8 > end) return undefined;
+        const le = buf[tiff] === 0x49 && buf[tiff + 1] === 0x49; // "II" vs "MM"
+        if (!le && !(buf[tiff] === 0x4d && buf[tiff + 1] === 0x4d)) return undefined;
+        if (dv.getUint16(tiff + 2, le) !== 42) return undefined;
+        const readStr = (ifdOff: number, tagWanted: number): { str?: string; subIfd?: number } => {
+          const base = tiff + ifdOff;
+          if (base + 2 > end) return {};
+          const count = dv.getUint16(base, le);
+          let subIfd: number | undefined;
+          for (let i = 0; i < count; i++) {
+            const e = base + 2 + i * 12;
+            if (e + 12 > end) break;
+            const tag = dv.getUint16(e, le);
+            const cnt = dv.getUint32(e + 4, le);
+            const valOrOff = dv.getUint32(e + 8, le);
+            if (tag === 0x8769) subIfd = valOrOff;
+            if (tag === tagWanted && cnt >= 19) {
+              const sOff = tiff + valOrOff;
+              if (sOff + 19 <= end) {
+                let s = "";
+                for (let k = 0; k < 19; k++) s += String.fromCharCode(buf[sOff + k]);
+                return { str: s, subIfd };
+              }
+            }
+          }
+          return { subIfd };
+        };
+        const ifd0Off = dv.getUint32(tiff + 4, le);
+        const r0 = readStr(ifd0Off, 0x0132); // DateTime in IFD0
+        let raw = r0.str;
+        if (r0.subIfd !== undefined) {
+          const orig = readStr(r0.subIfd, 0x9003).str ?? readStr(r0.subIfd, 0x9004).str;
+          if (orig) raw = orig;
+        }
+        if (raw) {
+          const m = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(raw);
+          if (m) {
+            const d = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+07:00`);
+            if (!Number.isNaN(d.getTime())) return d;
+          }
+        }
+      }
+    }
+    pos += 2 + segLen;
+  }
+  return undefined;
+}
+
 async function takenAt(file: string, fallback: Date): Promise<{ at: Date; source: string }> {
   if (process.platform === "darwin") {
     try {
@@ -25,6 +104,23 @@ async function takenAt(file: string, fallback: Date): Promise<{ at: Date; source
       if (d) return { at: d, source: "photo metadata" };
     } catch {
       /* fall back */
+    }
+  } else {
+    const ext = path.extname(file).toLowerCase();
+    if (ext === ".jpg" || ext === ".jpeg") {
+      try {
+        const fh = await open(file, "r");
+        try {
+          const buf = new Uint8Array(65536);
+          const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+          const d = parseJpegExifDate(buf.subarray(0, bytesRead));
+          if (d) return { at: d, source: "EXIF metadata" };
+        } finally {
+          await fh.close();
+        }
+      } catch {
+        /* fall back */
+      }
     }
   }
   return { at: fallback, source: "file date" };

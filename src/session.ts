@@ -31,6 +31,8 @@ export interface SessionConfig {
   headless: boolean;
   /** Where the login tokens are kept between restarts (owner only file). */
   sessionFile: string;
+  /** Optional branch id sent as x-branch-id header (e.g. 367). */
+  branchId?: string;
 }
 
 export function defaultSessionFile(env: NodeJS.ProcessEnv = process.env): string {
@@ -51,12 +53,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SessionConfig 
   }
   const baseUrl = (env.TMS_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, "");
   if (!/^https:\/\//.test(baseUrl)) throw new ConfigError("TMS_BASE_URL must start with https://");
+  const branchId = env.TMS_BRANCH_ID?.trim() || undefined;
   return {
     username: username!,
     password: password!,
     baseUrl,
     headless: env.TMS_HEADLESS?.toLowerCase() !== "false",
     sessionFile: defaultSessionFile(env),
+    ...(branchId ? { branchId } : {}),
   };
 }
 
@@ -315,7 +319,12 @@ export class TmsSession {
   // ---------- API calls ----------
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
-    return { authorization: `Bearer ${this.stored!.accessToken}`, accept: "application/json", ...extra };
+    return {
+      authorization: `Bearer ${this.stored!.accessToken}`,
+      accept: "application/json",
+      ...(this.cfg.branchId ? { "x-branch-id": this.cfg.branchId } : {}),
+      ...extra,
+    };
   }
 
   private async send(url: string, init: RequestInit, timeout: number): Promise<{ status: number; body: unknown }> {
@@ -360,11 +369,14 @@ export class TmsSession {
   async apiSend(
     method: "POST" | "PATCH" | "DELETE",
     pathname: string,
-    payload: { json?: unknown; form?: Record<string, string> },
+    payload: { json?: unknown; form?: Record<string, string>; buildFormData?: () => FormData },
   ): Promise<{ status: number; body: unknown }> {
     await this.ensureToken();
     const url = this.cfg.baseUrl + pathname;
     const once = () => {
+      if (payload.buildFormData) {
+        return this.send(url, { method, headers: this.headers(), body: payload.buildFormData() }, TIMEOUTS.save);
+      }
       if (payload.form) {
         const fd = new FormData();
         for (const [k, v] of Object.entries(payload.form)) fd.append(k, v);

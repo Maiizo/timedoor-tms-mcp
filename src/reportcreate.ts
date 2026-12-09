@@ -1,5 +1,6 @@
 import { ApiError, TmsSession } from "./session.js";
 import { meetingNumber, parseReportRange, type ReportRow } from "./audit.js";
+import { appendReportToLocalDb, lintTeacherText, REPORT_STYLE_SUMMARY } from "./personal.js";
 import { fetchAllMeetings, findReportRange } from "./reports.js";
 import { LOW_SCORE_THRESHOLD } from "./scores.js";
 import { positiveInt, ValidationError } from "./validate.js";
@@ -183,6 +184,70 @@ async function resolveRange(session: TmsSession, r: ReportInput): Promise<{ from
 
 // ---------- tools ----------
 
+/** Best-effort summary of past reports (including criteria notes when available) for Character Hamburger progress tracking. */
+async function fetchPreviousReportsSummary(session: TmsSession, r: ReportInput, existingList?: ReportRow[]) {
+  try {
+    const list = existingList ?? (await fetchReports(session, r.studentId, r.sessionId, r.bookId));
+    const recent = list.slice(0, 5);
+    const out: Array<{
+      id: number;
+      name: string;
+      status?: string;
+      teacher?: string;
+      criterias?: Array<{ name: string; score: number; note: string }>;
+    }> = [];
+    for (const rep of recent) {
+      let crits: Array<{ name: string; score: number; note: string }> | undefined;
+      const inline = (rep as any).criterias;
+      if (Array.isArray(inline) && inline.length) {
+        crits = inline.map((c: any) => ({ name: String(c.name ?? c.criteria?.name ?? ""), score: Number(c.score ?? 0), note: String(c.note ?? "") }));
+      } else if (rep.id) {
+        try {
+          const det = await session.api(`${reportBase(r)}/${rep.id}`);
+          if (det.status >= 200 && det.status < 300 && det.body && typeof det.body === "object") {
+            const d = ((det.body as Json).data ?? det.body) as Json;
+            if (Array.isArray(d.criterias)) {
+              crits = (d.criterias as any[]).map((c) => ({
+                name: String(c.name ?? c.criteria?.name ?? ""),
+                score: Number(c.score ?? 0),
+                note: String(c.note ?? ""),
+              }));
+            }
+          }
+        } catch {
+          /* detail endpoint optional */
+        }
+      }
+      out.push({
+        id: rep.id,
+        name: rep.name,
+        status: rep.status,
+        teacher: rep.teacher?.name,
+        ...(crits ? { criterias: crits } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function lintCriteriaNotes(r: ReportInput, criteria: Criterion[]): string[] {
+  const warnings: string[] = [];
+  for (const c of r.criteria) {
+    const name = criteria.find((k) => k.id === c.id)?.name ?? `Criteria ${c.id}`;
+    const res = lintTeacherText(c.note, "report", name);
+    warnings.push(...res.warnings);
+  }
+  return warnings;
+}
+
+const cmsReportsUrl = (session: TmsSession, r: ReportInput) =>
+  `${session.baseUrl}/tms/student/${r.studentId}/session/${r.sessionId}/session-history/${r.bookId}/report`;
+
+const cmsCreateUrl = (session: TmsSession, r: ReportInput) =>
+  `${cmsReportsUrl(session, r)}/create`;
+
 /** Read only. Everything needed to ask you for scores and to draft the notes. */
 export async function prepareReport(session: TmsSession, r: ReportInput) {
   const overview = await fetchLessonOverview(session, r);
@@ -192,7 +257,10 @@ export async function prepareReport(session: TmsSession, r: ReportInput) {
     fetchJournals(session, r.studentId, r.sessionId, r.bookId),
     fetchReports(session, r.studentId, r.sessionId, r.bookId),
   ]);
-  const criteria = await fetchCriteria(session, info.courseId);
+  const [criteria, previousReports] = await Promise.all([
+    fetchCriteria(session, info.courseId),
+    fetchPreviousReportsSummary(session, r, reports),
+  ]);
   const range = await resolveRange(session, r);
   const warnings = [...range.warnings];
   const picked = journalsInRange(journals, range.from, range.until);
@@ -216,7 +284,9 @@ export async function prepareReport(session: TmsSession, r: ReportInput) {
     language: lang ?? null,
     language_source: "the book's lang field in the portal (my inference that this is the student's chosen language)",
     book: info.bookName,
+    cms_create_url: cmsCreateUrl(session, r),
     journals_included: picked.included.map((j) => ({ meeting: j.name, journal_id: j.id, status: j.status, teacher_note: j.teacher_note ?? "" })),
+    previous_reports: previousReports,
     criteria_needed: criteria.map((c) => ({
       id: c.id,
       name: c.name,
@@ -224,8 +294,9 @@ export async function prepareReport(session: TmsSession, r: ReportInput) {
       available_languages: c.templates.map((t) => t.lang),
     })),
     criteria_count: criteria.length,
+    style_guide: REPORT_STYLE_SUMMARY,
     next_step:
-      "Ask the teacher for a score (0 to 100) for EVERY criterion listed, then draft one note per criterion in the stated language, replacing placeholders like (student_name).",
+      "Ask the teacher for a score (0 to 100) for EVERY criterion listed, then draft 2-3 natural sentences per criterion in Ms Eileen's voice (you may soften/rewrite stiff CMS templates; use Hamburger Method referencing previous_reports for Character).",
     quiz_scores_below_threshold: scores.low,
     threshold: LOW_SCORE_THRESHOLD,
     unscored_lessons: scores.unscored,
@@ -281,14 +352,39 @@ export async function createReport(session: TmsSession, r: ReportInput, confirm:
     learning_session_book_meeting_journal_ids: picked.included.map((j) => j.id),
     criterias: r.criteria.map((c) => ({ id: c.id, score: c.score, note: c.note })),
   };
-  const preview = { report_name: `Meeting ${range.from} - Meeting ${range.until}`, language: info.lang, journals: picked.included.map((j) => j.name), body };
+  const styleWarnings = lintCriteriaNotes(r, criteria);
+  const reportName = `Meeting ${range.from} - Meeting ${range.until}`;
+  const preview = {
+    report_name: reportName,
+    language: info.lang,
+    journals: picked.included.map((j) => j.name),
+    cms_reports_url: cmsReportsUrl(session, r),
+    style_warnings: styleWarnings,
+    body,
+  };
   if (!confirm) return { created: false, message: "Preview only. Nothing was sent. Run again with confirm=true after the teacher approves.", ...preview };
 
   const res = await session.apiSend("POST", `/api/tms/student/${r.studentId}/learning-session/${r.sessionId}/book/${r.bookId}/report`, { json: body });
   if (res.status >= 400) throw new ApiError(`The portal rejected the report (status ${res.status}): ${JSON.stringify(res.body).slice(0, 300)}`, res.status);
   const after = await fetchReports(session, r.studentId, r.sessionId, r.bookId);
   const found = after.find((x) => { const p = parseReportRange(x.name); return p && p.from === range.from && p.to === range.until; });
-  return { created: !!found, verified_in_list: !!found, report: found ?? null, ...preview };
+  const localDbSync = found
+    ? await appendReportToLocalDb({
+        studentId: r.studentId,
+        sessionId: r.sessionId,
+        bookId: r.bookId,
+        reportId: found.id,
+        reportName: found.name || reportName,
+        status: found.status ?? "waiting_approval",
+        criterias: r.criteria.map((c) => ({
+          id: c.id,
+          name: criteria.find((k) => k.id === c.id)?.name ?? `Criteria ${c.id}`,
+          score: c.score,
+          note: c.note,
+        })),
+      })
+    : undefined;
+  return { created: !!found, verified_in_list: !!found, report: found ?? null, ...(localDbSync ? { local_db_sync: localDbSync } : {}), ...preview };
 }
 
 // ---------- lesson based reports (the portal's new report builder, Nov 2026) ----------
@@ -342,11 +438,15 @@ async function loadLessonRange(session: TmsSession, r: ReportInput, overview: Le
 
 async function prepareLessonReport(session: TmsSession, r: ReportInput, overview: LessonOverview) {
   const info = await fetchBookInfo(session, r.studentId, r.sessionId, r.bookId);
-  const criteria = await fetchCriteria(session, info.courseId);
-  const { range, sections, extra, name } = await loadLessonRange(session, r, overview);
+  const [criteria, previousReports, loaded] = await Promise.all([
+    fetchCriteria(session, info.courseId),
+    fetchPreviousReportsSummary(session, r),
+    loadLessonRange(session, r, overview),
+  ]);
+  const { range, sections, extra, name } = loaded;
   const warnings: string[] = [];
   if (range.report_id) warnings.push(`A report for ${name} already exists (id ${range.report_id}). Creating another is refused.`);
-  if (sections.not_eligible.length) warnings.push(`The portal blocks this report until every learned lesson has a daily journal. Missing: ${sections.not_eligible.map((l) => `Lesson ${l.lesson_number}${l.meeting_name ? ` (${l.meeting_name})` : " (no meeting yet)"}`).join(", ")}.`);
+  if (sections.not_eligible.length) warnings.push(`The portal blocks this report until every learned lesson has a daily journal. Missing: ${sections.not_eligible.map((l) => `Lesson ${l.lesson_number}${l.meeting_name ? ` (${l.meeting_name})` : " (no meeting yet)"}`).join(", ")}. (For pre-November meetings, use tms_bypass_old_journals.)`);
   else if (sections.can_submit === false) warnings.push("The portal says this range cannot be submitted yet (can_submit is false), usually because not every lesson of the range is learned.");
   if (!info.lang) warnings.push(`The portal did not give a clear language for this book (value: ${JSON.stringify(info.rawLang)}). Ask the teacher which language to use.`);
   const scored = sections.eligible.filter((l) => typeof l.score === "number" && l.score > 0);
@@ -358,12 +458,15 @@ async function prepareLessonReport(session: TmsSession, r: ReportInput, overview
     can_submit: sections.can_submit === true,
     language: info.lang ?? null,
     book: info.bookName,
+    cms_create_url: cmsCreateUrl(session, r),
     lessons_ready: sections.eligible.map(lessonLine),
     lessons_blocking: sections.not_eligible.map(lessonLine),
     extra_meetings_included: extra.map((m) => m.meeting_name ?? ""),
+    previous_reports: previousReports,
     criteria_needed: criteria.map((c) => ({ id: c.id, name: c.name, starting_template: info.lang ? templateFor(c, info.lang) ?? null : null, available_languages: c.templates.map((t) => t.lang) })),
     criteria_count: criteria.length,
-    next_step: "Ask the teacher for a score (0 to 100) for EVERY criterion listed, then draft one note per criterion in the stated language, replacing placeholders like (student_name).",
+    style_guide: REPORT_STYLE_SUMMARY,
+    next_step: "Ask the teacher for a score (0 to 100) for EVERY criterion listed, then draft 2-3 natural sentences per criterion in Ms Eileen's voice (you may soften/rewrite stiff CMS templates; use Hamburger Method referencing previous_reports for Character).",
     quiz_scores_below_threshold: scored.filter((l) => l.score! < LOW_SCORE_THRESHOLD).map((l) => ({ lesson: l.title, score: l.score })),
     threshold: LOW_SCORE_THRESHOLD,
     unscored_lessons: sections.eligible.filter((l) => !(typeof l.score === "number" && l.score > 0)).map((l) => l.title),
@@ -379,7 +482,7 @@ async function createLessonReport(session: TmsSession, r: ReportInput, overview:
   const { range, sections, extra, name } = await loadLessonRange(session, r, overview);
   if (range.report_id) throw new ValidationError(`A report for ${name} already exists (id ${range.report_id}). I will not create a duplicate.`);
   if (sections.not_eligible.length) {
-    throw new ValidationError(`The portal does not allow this report yet: these lessons have no daily journal: ${sections.not_eligible.map((l) => `Lesson ${l.lesson_number}${l.meeting_name ? ` (${l.meeting_name})` : ""}`).join(", ")}. Write those journals first.`);
+    throw new ValidationError(`The portal does not allow this report yet: these lessons have no daily journal: ${sections.not_eligible.map((l) => `Lesson ${l.lesson_number}${l.meeting_name ? ` (${l.meeting_name})` : ""}`).join(", ")}. Write those journals first (or use tms_bypass_old_journals for pre-November meetings).`);
   }
   if (sections.eligible.length === 0 && extra.length === 0) throw new ValidationError(`There is no lesson with a daily journal in ${name}, so there is nothing to report.`);
 
@@ -390,12 +493,38 @@ async function createLessonReport(session: TmsSession, r: ReportInput, overview:
     meeting_journal_ids_without_lesson: extra.map((m) => m.journal_id),
     criterias: r.criteria.map((c) => ({ id: c.id, score: c.score, note: c.note })),
   };
-  const preview = { report_name: name, mode: "lesson_based", language: info.lang, lessons: sections.eligible.map((l) => l.title), can_submit: sections.can_submit === true, body };
+  const styleWarnings = lintCriteriaNotes(r, criteria);
+  const preview = {
+    report_name: name,
+    mode: "lesson_based",
+    language: info.lang,
+    lessons: sections.eligible.map((l) => l.title),
+    can_submit: sections.can_submit === true,
+    cms_reports_url: cmsReportsUrl(session, r),
+    style_warnings: styleWarnings,
+    body,
+  };
   if (!confirm) return { created: false, message: "Preview only. Nothing was sent. Run again with confirm=true after the teacher approves.", ...preview };
 
   const res = await session.apiSend("POST", reportBase(r), { json: body });
   if (res.status >= 400) throw new ApiError(`The portal rejected the report (status ${res.status}): ${JSON.stringify(res.body).slice(0, 300)}`, res.status);
   const after = await fetchLessonOverview(session, r);
   const reportId = after?.ranges.find((x) => x.from === range.from)?.report_id;
-  return { created: !!reportId, verified_in_list: !!reportId, report_id: reportId ?? null, ...preview };
+  const localDbSync = reportId
+    ? await appendReportToLocalDb({
+        studentId: r.studentId,
+        sessionId: r.sessionId,
+        bookId: r.bookId,
+        reportId,
+        reportName: name,
+        status: "waiting_approval",
+        criterias: r.criteria.map((c) => ({
+          id: c.id,
+          name: criteria.find((k) => k.id === c.id)?.name ?? `Criteria ${c.id}`,
+          score: c.score,
+          note: c.note,
+        })),
+      })
+    : undefined;
+  return { created: !!reportId, verified_in_list: !!reportId, report_id: reportId ?? null, ...(localDbSync ? { local_db_sync: localDbSync } : {}), ...preview };
 }

@@ -65,7 +65,7 @@ describe("TmsSession login without a browser", () => {
     expect(p.calls[1].headers.authorization).toBe("Bearer AT1");
     expect(p.calls[1].url).toBe("https://x.test/api/tms/class?limit=5");
     const st = await fs.stat(c.sessionFile);
-    expect(st.mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(st.mode & 0o777).toBe(0o600);
     const saved = JSON.parse(await fs.readFile(c.sessionFile, "utf8"));
     expect(saved).toMatchObject({ username: "teacher.user", accessToken: "AT1", refreshToken: "RT1", userId: 1001, branchIds: [367] });
     expect(JSON.stringify(saved)).not.toContain("Sup3rSecret!");

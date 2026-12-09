@@ -10,7 +10,7 @@ let client: Client;
 const text = (r: unknown) => ((r as { content: { text: string }[] }).content[0]?.text ?? "");
 
 beforeAll(async () => {
-  execFileSync("npx", ["tsc"], { cwd: root, stdio: "pipe" });
+  execFileSync("npx", ["tsc"], { cwd: root, stdio: "pipe", shell: process.platform === "win32" });
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
   env.TMS_USERNAME = "";
@@ -32,6 +32,7 @@ describe("MCP server over stdio", () => {
       "tms_auto_send_journals",
       "tms_automation_settings",
       "tms_batch_journal_drafts",
+      "tms_bypass_old_journals",
       "tms_check_attendance_gaps",
       "tms_check_report_gaps",
       "tms_create_report",
@@ -43,6 +44,7 @@ describe("MCP server over stdio", () => {
       "tms_get_class_attendance",
       "tms_get_lesson_access",
       "tms_get_meeting_journal",
+      "tms_get_writing_guide",
       "tms_list_classes",
       "tms_list_courses",
       "tms_list_inbox_photos",
@@ -57,6 +59,7 @@ describe("MCP server over stdio", () => {
       "tms_mark_attendance",
       "tms_portal_get",
       "tms_prepare_report",
+      "tms_report_dashboard",
       "tms_save_journal_draft",
       "tms_send_journal_to_parent",
       "tms_set_lesson_access",
@@ -66,6 +69,7 @@ describe("MCP server over stdio", () => {
       "tms_submit_journal",
       "tms_sync_lesson_progress",
       "tms_update_lesson_scores",
+      "tms_write_journal",
     ]);
   });
 
