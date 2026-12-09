@@ -325,7 +325,7 @@ function checkCriteria(r: ReportInput, criteria: Criterion[], lang: Lang, opts: 
 }
 
 /** Creates the report only when confirm is true. Otherwise returns exactly what would be sent. */
-export async function createReport(session: TmsSession, r: ReportInput, confirm: boolean, opts: { allowLanguageMismatch?: boolean } = {}) {
+export async function createReport(session: TmsSession, r: ReportInput, confirm: boolean, opts: { allowLanguageMismatch?: boolean; allowDuplicate?: boolean } = {}) {
   const overview = await fetchLessonOverview(session, r);
   if (overview) return createLessonReport(session, r, overview, confirm, opts);
   const [info, journals, reports] = await Promise.all([
@@ -474,13 +474,14 @@ async function prepareLessonReport(session: TmsSession, r: ReportInput, overview
   };
 }
 
-async function createLessonReport(session: TmsSession, r: ReportInput, overview: LessonOverview, confirm: boolean, opts: { allowLanguageMismatch?: boolean }) {
+async function createLessonReport(session: TmsSession, r: ReportInput, overview: LessonOverview, confirm: boolean, opts: { allowLanguageMismatch?: boolean; allowDuplicate?: boolean }) {
   const info = await fetchBookInfo(session, r.studentId, r.sessionId, r.bookId);
   const criteria = await fetchCriteria(session, info.courseId);
   if (!info.lang) throw new ValidationError(`The portal gave no clear language for this book (${JSON.stringify(info.rawLang)}). Tell me the language and I will use that.`);
   checkCriteria(r, criteria, info.lang, opts);
   const { range, sections, extra, name } = await loadLessonRange(session, r, overview);
-  if (range.report_id) throw new ValidationError(`A report for ${name} already exists (id ${range.report_id}). I will not create a duplicate.`);
+  // Duplicates are refused unless the caller passes allow_duplicate (explicit teacher decision). Existing reports are never changed.
+  if (range.report_id && opts.allowDuplicate !== true) throw new ValidationError(`A report for ${name} already exists (id ${range.report_id}). I will not create a duplicate.`);
   if (sections.not_eligible.length) {
     throw new ValidationError(`The portal does not allow this report yet: these lessons have no daily journal: ${sections.not_eligible.map((l) => `Lesson ${l.lesson_number}${l.meeting_name ? ` (${l.meeting_name})` : ""}`).join(", ")}. Write those journals first (or use tms_bypass_old_journals for pre-November meetings).`);
   }

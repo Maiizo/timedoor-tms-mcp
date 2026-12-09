@@ -6,6 +6,11 @@ import { z } from "zod";
 import { API, LIST_LIMIT } from "./config.js";
 import { getJournal, parseDraftInput, parseMeetingRef, saveJournalDraft } from "./journal.js";
 import { examLikeLessons, fetchAllMeetings, findReportRange } from "./reports.js";
+import { editReport, parseReportEdit } from "./editreport.js";
+import { changeTeacherName } from "./teacherprofile.js";
+import { batchEditCriteria, bulkApproveReports, changeTeacherProfile, readTeacherView } from "./teacherextras.js";
+import { checkAccess, readAdminDetail, readAdminView } from "./adminviews.js";
+import { markNotificationsRead, readTeacherBase, TEACHER_BASE_VIEWS } from "./teacherbase.js";
 import { auditOneBook, describeBlock, listAllBooks, listBooksForStudent, pool, type BookRef } from "./audit.js";
 import { fetchAttendance, findAttendanceGaps, parseAttendanceRange } from "./attendance.js";
 import { parseScoreChanges, updateLessonScores } from "./grades.js";
@@ -415,9 +420,16 @@ server.registerTool(
       criteria: z.array(z.object({ id: z.number(), score: z.number(), note: z.string() })).describe("One entry per course criterion: id from tms_prepare_report, score 0 to 100, note text"),
       confirm: z.boolean().optional().describe("Must be true to actually create the report"),
       allow_language_mismatch: z.boolean().optional(),
+      allow_duplicate: z.boolean().optional().describe("Only when the teacher explicitly wants a second report for the same lesson range. Existing reports are not changed."),
     },
   },
-  async (a) => guarded((s) => createReport(s, parseReportInput(a), a.confirm === true, { allowLanguageMismatch: a.allow_language_mismatch === true })),
+  async (a) =>
+    guarded((s) =>
+      createReport(s, parseReportInput(a), a.confirm === true, {
+        allowLanguageMismatch: a.allow_language_mismatch === true,
+        allowDuplicate: a.allow_duplicate === true,
+      }),
+    ),
 );
 
 server.registerTool(
@@ -938,6 +950,210 @@ server.registerTool(
       const verified = a.action === "approve" ? after?.status === "approved" : !after;
       await logAction({ action: `report_${a.action}`, via: "manual", ok: verified, studentId: a.student_id, bookId: a.book_id, report_id: a.report_id, name: report.name });
       return { changed: true, action: a.action, verified, report: after ?? report };
+    }),
+);
+
+server.registerTool(
+  "tms_change_teacher_name",
+  {
+    description:
+      "Change the logged-in teacher's own name on the portal (the name shown on reports and classes). It is an account change for everyone who sees your name. Without confirm=true it only shows the current and new name. Run it with confirm=true only after the teacher has said the exact new name.",
+    inputSchema: {
+      name: z.string().describe("The new full name, exactly as it should appear"),
+      confirm: z.boolean().optional().describe("Must be true to change the portal"),
+    },
+  },
+  async (a) => guarded((s) => changeTeacherName(s, a.name, a.confirm === true)),
+);
+
+server.registerTool(
+  "tms_change_teacher_profile",
+  {
+    description:
+      "Change the logged-in teacher's own email, phone (phone_code like +62 and phone_number digits only) and/or address on the portal. Account change: without confirm=true it only shows before and after. Run with confirm=true only after the teacher has approved the exact values.",
+    inputSchema: {
+      email: z.string().optional(),
+      phone_code: z.string().optional().describe("Country code, for example +62"),
+      phone_number: z.string().optional().describe("Digits only, no country code"),
+      address: z
+        .object({ label: z.string().optional(), address: z.string().optional(), city: z.string().optional(), province: z.string().optional(), country: z.string().optional() })
+        .optional(),
+      confirm: z.boolean().optional(),
+    },
+  },
+  async (a) => guarded((s) => changeTeacherProfile(s, a, a.confirm === true)),
+);
+
+server.registerTool(
+  "tms_bulk_approve_reports",
+  {
+    description:
+      "Approve several waiting reports of ONE student book at once (report ids from tms_list_student_reports). Without confirm=true it only lists what would be approved and skips reports already approved or not on the book. The approve is a status change the portal may show to parents: get the teacher's clear yes first.",
+    inputSchema: {
+      ...bookArgs,
+      report_ids: z.array(z.number().int().positive()).min(1).max(20),
+      confirm: z.boolean().optional(),
+    },
+  },
+  async (a) =>
+    guarded((s) => {
+      const ref = accessRef(a);
+      return bulkApproveReports(s, { studentId: ref.studentId, sessionId: ref.sessionId, bookId: ref.bookId }, a.report_ids, a.confirm === true);
+    }),
+);
+
+server.registerTool(
+  "tms_batch_edit_criteria",
+  {
+    description:
+      "Change one criterion's score and/or note on several reports of ONE student book (criteria matched by course criteria_id, e.g. 11, 12, 13). Without confirm=true it shows the before and after for each report. Each report is saved with the portal's own report save body.",
+    inputSchema: {
+      ...bookArgs,
+      report_ids: z.array(z.number().int().positive()).min(1).max(20),
+      criteria_id: z.number().int().positive(),
+      score: z.number().min(0).max(100).optional(),
+      note: z.string().optional(),
+      confirm: z.boolean().optional(),
+    },
+  },
+  async (a) =>
+    guarded((s) => {
+      const ref = accessRef(a);
+      return batchEditCriteria(
+        s,
+        { studentId: ref.studentId, sessionId: ref.sessionId, bookId: ref.bookId },
+        a.report_ids,
+        a.criteria_id,
+        { score: a.score, note: a.note },
+        a.confirm === true,
+      );
+    }),
+);
+
+server.registerTool(
+  "tms_teacher_view",
+  {
+    description:
+      "Read-only teacher views: schedule (start_date, end_date), time_off (date), dashboard_stats, attendance_summary, attendance_insight, homeroom (search), replacement (search). GET only; changes nothing.",
+    inputSchema: {
+      view: z.enum(["schedule", "time_off", "dashboard_stats", "attendance_summary", "attendance_insight", "homeroom", "replacement"]),
+      start_date: z.string().optional(),
+      end_date: z.string().optional(),
+      date: z.string().optional(),
+      search: z.string().optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      page: z.number().int().min(1).optional(),
+    },
+  },
+  async (a) =>
+    guarded((s) => {
+      const { view, ...query } = a;
+      return readTeacherView(s, view, query);
+    }),
+);
+
+server.registerTool(
+  "tms_teacher_read",
+  {
+    description:
+      "READ-ONLY teacher-visible portal data: events, quiz exams, project approvals, learning paths, programs, courses, classes, time off, dashboard quests and statistics, learning state, notifications, notification badges, teacher settings (dashboard, report, schedule urgency, attendance terms), maintenance status, your user profile, country/state/city lists, one student's internal notes (student_notes needs id), export progress (needs id). Changes nothing. Some views may be refused for a teacher login; the portal decides.",
+    inputSchema: {
+      view: z.enum(TEACHER_BASE_VIEWS as [string, ...string[]]),
+      id: z.number().int().positive().optional().describe("Main id, for views that need one (student_notes, event_detail, class_detail, course_books, learning_state, ...)"),
+      id2: z.number().int().positive().optional().describe("Second id, for event_attendance (the attendance id)"),
+      page: z.number().int().min(1).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      is_read: z.boolean().optional(),
+      search: z.string().optional(),
+      status: z.string().optional(),
+      class_id: z.number().int().positive().optional(),
+      program_id: z.number().int().positive().optional(),
+      country_id: z.number().int().positive().optional(),
+      state_id: z.number().int().positive().optional(),
+      date: z.string().optional().describe("YYYY-MM-DD"),
+      start_date: z.string().optional().describe("YYYY-MM-DD"),
+      end_date: z.string().optional().describe("YYYY-MM-DD"),
+    },
+  },
+  async (a) =>
+    guarded((s) => {
+      const { view, id, id2, ...query } = a;
+      return readTeacherBase(s, view, id, { ...query, is_read: query.is_read === undefined ? undefined : String(query.is_read) } as Record<string, string | number | undefined>, id2);
+    }),
+);
+
+server.registerTool(
+  "tms_mark_notifications_read",
+  {
+    description:
+      "Mark notifications as read: give notification ids, or all=true for every unread one. Preview first; confirm=true sends it.",
+    inputSchema: {
+      ids: z.array(z.number().int().positive()).max(100).optional(),
+      all: z.boolean().optional(),
+      confirm: z.boolean().optional(),
+    },
+  },
+  async (a) =>
+    guarded((s) => {
+      if (a.all !== true && (!a.ids || a.ids.length === 0)) throw new ValidationError("Give ids, or all=true");
+      return markNotificationsRead(s, a.all === true ? "all" : (a.ids as number[]), a.confirm === true);
+    }),
+);
+
+server.registerTool(
+  "tms_admin_access_check",
+  {
+    description:
+      "READ-ONLY check after a teacher or admin role change: shows whether an id is a teacher account, an admin account, or both, and lists the portal roles. Needs admin rights in the portal for each part; a teacher login sees 'not allowed'. Changes nothing.",
+    inputSchema: { id: z.number().int().positive().describe("Teacher or admin account id") },
+  },
+  async (a) => guarded((s) => checkAccess(s, a.id)),
+);
+
+server.registerTool(
+  "tms_admin_view",
+  {
+    description:
+      "READ-ONLY admin views of the portal: admins, admin_statistics, teachers, branches, roles, permissions. Optional id for teacher or role detail (use view=teacher_detail or role_detail). The portal decides who may read each view; a teacher login gets a clear 'not allowed'. Changes nothing.",
+    inputSchema: {
+      view: z.enum(["admins", "admin_statistics", "teachers", "branches", "roles", "permissions", "teacher_detail", "role_detail", "branch_detail", "admin_detail"]),
+      id: z.number().int().positive().optional().describe("Needed for teacher_detail, role_detail, branch_detail and admin_detail"),
+      search: z.string().optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      page: z.number().int().min(1).optional(),
+    },
+  },
+  async (a) =>
+    guarded((s) => {
+      if (a.view === "teacher_detail") return readAdminDetail(s, "teacher", a.id);
+      if (a.view === "role_detail") return readAdminDetail(s, "role", a.id);
+      if (a.view === "branch_detail") return readAdminDetail(s, "branch", a.id);
+      if (a.view === "admin_detail") return readAdminDetail(s, "admin", a.id);
+      return readAdminView(s, a.view, { search: a.search, limit: a.limit, page: a.page });
+    }),
+);
+
+server.registerTool(
+  "tms_edit_report",
+  {
+    description:
+      "Edit ONE existing student report: change criteria scores and notes (criterias: id, score, note; ids from the report read) and/or send a teacher_id. report_id comes from tms_list_student_reports. The save sends the same body the portal's edit page sends, with the rest of the report kept as it is. Known limit: in a live test (Dec 2026) the portal accepted the save but did not set the teacher from teacher_id, so always check the read-back. Without confirm=true it only shows the current and proposed values.",
+    inputSchema: {
+      ...bookArgs,
+      report_id: z.number().int().positive(),
+      teacher_id: z.number().int().positive().optional().describe("Teacher id to put on the report"),
+      criterias: z
+        .array(z.object({ id: z.number().int().positive(), score: z.number().min(0).max(100).optional(), note: z.string().optional() }))
+        .optional()
+        .describe("Criteria rows to change: id, and score and/or note"),
+      confirm: z.boolean().optional().describe("Must be true to actually change the portal"),
+    },
+  },
+  async (a) =>
+    guarded(async (s) => {
+      const ref = accessRef(a);
+      const change = parseReportEdit(a);
+      return editReport(s, { studentId: ref.studentId, sessionId: ref.sessionId, bookId: ref.bookId }, a.report_id, change, a.confirm === true);
     }),
 );
 
